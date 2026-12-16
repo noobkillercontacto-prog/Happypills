@@ -19,6 +19,11 @@
     #menuBtn { position:fixed; top:calc(env(safe-area-inset-top) + 6px); right:calc(env(safe-area-inset-right) + 6px);
       width:38px; height:38px; border-radius:19px; border:0; background:rgba(255,255,255,.18); color:#fff;
       font-size:20px; line-height:38px; padding:0; z-index:5; }
+    #hud { position:fixed; top:calc(env(safe-area-inset-top) + 6px); left:calc(env(safe-area-inset-left) + 6px);
+      z-index:5; pointer-events:none; color:#fff; background:rgba(0,0,0,.45); border-radius:10px; padding:4px 9px;
+      font:600 17px/1.15 ui-monospace,Menlo,Consolas,monospace; font-variant-numeric:tabular-nums; display:none; }
+    #hud.on { display:block; } #hud.win #time { color:#7CFC7C; } #hud.lose #time { color:#ff7b7b; }
+    #hud small { display:block; font-size:11px; font-weight:400; opacity:.8; }
     #toast { position:fixed; left:50%; bottom:calc(env(safe-area-inset-bottom) + 14px); transform:translateX(-50%);
       background:rgba(0,0,0,.75); color:#fff; padding:8px 14px; border-radius:16px; font-size:14px;
       opacity:0; transition:opacity .3s; pointer-events:none; z-index:6; white-space:nowrap; }
@@ -40,6 +45,7 @@
 <body>
   <div id="stage"><div id="wrap"></div></div>
   <button id="menuBtn" aria-label="Menú">☰</button>
+  <div id="hud"><span id="time">0:00.00</span><small id="best"></small></div>
   <div id="toast"></div>
   <div id="error"></div>
 
@@ -51,8 +57,9 @@
       <div class="small">O empieza en un nivel:</div>
       <div class="lv" id="levels"></div>
       <button class="btn alt" id="bResume" style="display:none">Seguir jugando</button>
+      <button class="btn alt" id="bHud"></button>
       <button class="btn danger" id="bClear">Borrar progreso guardado</button>
-      <div class="small">El progreso se guarda solo al empezar cada nivel.</div>
+      <div class="small">El progreso se guarda solo al empezar cada nivel. El cronómetro corre desde que empieza la partida hasta que ganas o pierdes.</div>
     </div>
   </div>
 
@@ -91,18 +98,68 @@
       toast("💾 Guardado · Nivel " + level);
     };
 
+
+    /* ===== Cronómetro de speedrun ===== */
+    const BEST_KEY = "happypill-best-v1", HUD_KEY = "happypill-hud-v1";
+    let run = null, pendingFrom = 1, hudTimer = null;
+
+    const fmt = ms => {
+      const t = Math.floor(ms / 10), cs = t % 100, s = Math.floor(t / 100) % 60, m = Math.floor(t / 6000) % 60, h = Math.floor(t / 360000);
+      const p = n => String(n).padStart(2, "0");
+      return (h ? h + ":" + p(m) : m) + ":" + p(s) + "." + p(cs);
+    };
+    const elapsed = () => !run ? 0 : run.acc + (run.running ? performance.now() - run.last : 0);
+    const hudOn = () => { try { return localStorage.getItem(HUD_KEY) !== "0"; } catch (_) { return true; } };
+    const bestTime = () => { try { return parseFloat(localStorage.getItem(BEST_KEY)) || null; } catch (_) { return null; } };
+    function drawHud() {
+      const h = $("hud");
+      h.classList.toggle("on", hudOn() && !!run);
+      $("time").textContent = fmt(elapsed());
+      const b = bestTime(); $("best").textContent = b ? "Mejor: " + fmt(b) : "";
+      h.classList.toggle("win", !!run && run.done === "win");
+      h.classList.toggle("lose", !!run && run.done === "lose");
+    }
+    function loop() { clearInterval(hudTimer); hudTimer = setInterval(drawHud, 50); }
+    function pauseRun()  { if (run && run.running) { run.acc += performance.now() - run.last; run.running = false; } }
+    function resumeRun() { if (run && !run.done && !run.running) { run.last = performance.now(); run.running = true; } }
+
+    /* El SWF (parcheado) llama a esto al empezar la partida y al terminar (ganar o perder) */
+    window.hpStart = function () {
+      run = { acc: 0, last: performance.now(), running: true, done: false, from: pendingFrom };
+      if ($("overlay").classList.contains("on")) pauseRun();
+      loop(); drawHud();
+    };
+    window.hpEnd = function (lives, score, level) {
+      if (!run || run.done) return;
+      pauseRun();
+      const ms = elapsed(), win = parseInt(lives, 10) > 0;
+      run.done = win ? "win" : "lose";
+      let msg = (win ? "🏁 ¡Ganaste! " : "💀 Game over · ") + fmt(ms);
+      if (win) {
+        try { localStorage.removeItem(KEY); } catch (_) {}            // partida completada: no hay nada que continuar
+        if (run.from === 1) {
+          const b = bestTime();
+          if (!b || ms < b) { try { localStorage.setItem(BEST_KEY, String(ms)); } catch (_) {} msg += " · ¡Nuevo récord!"; }
+        } else msg += " (no cuenta para récord)";
+      }
+      toast(msg); drawHud();
+    };
+
     function showOverlay() {
       const s = readSave(), c = $("bContinue");
       c.style.display = s ? "block" : "none";
       if (s) c.textContent = "Continuar · Nivel " + s.level + " · ❤ " + s.lives + " · " + s.score + " pts";
       $("bResume").style.display = player ? "block" : "none";
       $("bClear").style.display = s ? "block" : "none";
+      $("bHud").textContent = "Cronómetro: " + (hudOn() ? "visible" : "oculto");
       if (player) { try { player.pause(); } catch (_) {} }
+      pauseRun();
       $("overlay").classList.add("on");
     }
     function hideOverlay() { $("overlay").classList.remove("on"); }
 
     function startGame(s) {
+      run = null; pendingFrom = s ? s.level : 1; drawHud();
       hideOverlay();
       if (player) { player.remove(); player = null; }
       try {
@@ -125,7 +182,8 @@
     }
     $("bContinue").onclick = () => startGame(readSave());
     $("bNew").onclick = () => startGame(null);
-    $("bResume").onclick = () => { hideOverlay(); try { player.play(); } catch (_) {} };
+    $("bResume").onclick = () => { hideOverlay(); resumeRun(); try { player.play(); } catch (_) {} };
+    $("bHud").onclick = () => { try { localStorage.setItem(HUD_KEY, hudOn() ? "0" : "1"); } catch (_) {} $("bHud").textContent = "Cronómetro: " + (hudOn() ? "visible" : "oculto"); drawHud(); };
     $("bClear").onclick = () => { try { localStorage.removeItem(KEY); } catch (_) {} toast("Progreso borrado"); showOverlay(); };
     $("menuBtn").onclick = showOverlay;
 
