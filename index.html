@@ -8,77 +8,128 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <link rel="manifest" href="manifest.json" />
   <style>
-    html, body {
-      margin: 0; padding: 0; height: 100%; width: 100%;
-      background: #000; overflow: hidden;
-      -webkit-user-select: none; user-select: none;
-      -webkit-touch-callout: none; touch-action: manipulation;
-    }
-    #stage {
-      position: fixed; inset: 0;
-      display: flex; align-items: center; justify-content: center;
-      padding: env(safe-area-inset-top) env(safe-area-inset-right)
-               env(safe-area-inset-bottom) env(safe-area-inset-left);
-      box-sizing: border-box;
-    }
-    /* El SWF es 400x300 (4:3): se escala para llenar la pantalla manteniendo la proporción */
-    #player-wrap { width: 100%; max-width: calc(100vh * 4 / 3); aspect-ratio: 4 / 3; }
-    ruffle-player { width: 100%; height: 100%; display: block; }
-    #loading {
-      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-      color: #fff; font: 16px system-ui, sans-serif; pointer-events: none;
-    }
-    #error { display: none; color: #f66; font: 14px system-ui, sans-serif; padding: 24px; text-align: center; }
+    html, body { margin:0; padding:0; height:100%; width:100%; background:#000; overflow:hidden;
+      -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; touch-action:manipulation;
+      font-family:system-ui,sans-serif; }
+    #stage { position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+      padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+      box-sizing:border-box; }
+    #wrap { width:100%; max-width:calc(100vh * 4 / 3); aspect-ratio:4 / 3; }
+    ruffle-player { width:100%; height:100%; display:block; }
+    #menuBtn { position:fixed; top:calc(env(safe-area-inset-top) + 6px); right:calc(env(safe-area-inset-right) + 6px);
+      width:38px; height:38px; border-radius:19px; border:0; background:rgba(255,255,255,.18); color:#fff;
+      font-size:20px; line-height:38px; padding:0; z-index:5; }
+    #toast { position:fixed; left:50%; bottom:calc(env(safe-area-inset-bottom) + 14px); transform:translateX(-50%);
+      background:rgba(0,0,0,.75); color:#fff; padding:8px 14px; border-radius:16px; font-size:14px;
+      opacity:0; transition:opacity .3s; pointer-events:none; z-index:6; white-space:nowrap; }
+    #toast.on { opacity:1; }
+    #overlay { position:fixed; inset:0; background:rgba(0,0,0,.88); display:none; align-items:center;
+      justify-content:center; z-index:10; padding:16px; box-sizing:border-box; overflow:auto; }
+    #overlay.on { display:flex; }
+    .panel { width:100%; max-width:360px; color:#fff; text-align:center; }
+    .panel h1 { margin:0 0 14px; font-size:24px; }
+    .btn { display:block; width:100%; margin:8px 0; padding:14px; font-size:16px; border:0; border-radius:12px;
+      background:#2e7d32; color:#fff; }
+    .btn.alt { background:#37474f; } .btn.danger { background:#6d2b2b; font-size:13px; padding:10px; }
+    .lv { display:flex; gap:8px; margin:6px 0 4px; }
+    .lv button { flex:1; padding:12px 0; font-size:16px; border:0; border-radius:10px; background:#37474f; color:#fff; }
+    .small { font-size:13px; opacity:.7; margin-top:10px; }
+    #error { display:none; position:fixed; left:0; right:0; top:50%; color:#f66; text-align:center; padding:24px; font-size:14px; }
   </style>
 </head>
 <body>
-  <div id="stage">
-    <div id="player-wrap"></div>
-  </div>
-  <div id="loading">Cargando…</div>
+  <div id="stage"><div id="wrap"></div></div>
+  <button id="menuBtn" aria-label="Menú">☰</button>
+  <div id="toast"></div>
   <div id="error"></div>
 
-  <!-- Ruffle desde CDN -->
+  <div id="overlay">
+    <div class="panel">
+      <h1>Happy Pill</h1>
+      <button class="btn" id="bContinue"></button>
+      <button class="btn alt" id="bNew">Nueva partida</button>
+      <div class="small">O empieza en un nivel:</div>
+      <div class="lv" id="levels"></div>
+      <button class="btn alt" id="bResume" style="display:none">Seguir jugando</button>
+      <button class="btn danger" id="bClear">Borrar progreso guardado</button>
+      <div class="small">El progreso se guarda solo al empezar cada nivel.</div>
+    </div>
+  </div>
+
   <script>
     window.RufflePlayer = window.RufflePlayer || {};
     window.RufflePlayer.config = {
-      autoplay: "on",
-      unmuteOverlay: "hidden",
-      letterbox: "on",
-      contextMenu: "off",
-      splashScreen: false,
-      warnOnUnsupportedContent: false,
-      backgroundColor: "#000000",
-      quality: "high",
-      scale: "showAll"
+      autoplay: "on", unmuteOverlay: "hidden", letterbox: "on", contextMenu: "off",
+      splashScreen: false, warnOnUnsupportedContent: false, backgroundColor: "#000000",
+      quality: "high", scale: "showAll",
+      allowScriptAccess: true   /* necesario para que el juego avise a la página al guardar */
     };
   </script>
   <script src="https://unpkg.com/@ruffle-rs/ruffle@0.8.0/ruffle.js"></script>
   <script>
-    window.addEventListener("load", () => {
+    const SWF = "happy-pill-save.swf", KEY = "happypill-save-v1", MAX_LEVEL = 5;
+    const $ = id => document.getElementById(id);
+    let player = null, toastTimer = null;
+
+    function readSave() {
+      try {
+        const s = JSON.parse(localStorage.getItem(KEY));
+        if (s && s.level >= 1 && s.level <= MAX_LEVEL) return s;
+      } catch (_) {}
+      return null;
+    }
+    function toast(msg) {
+      const t = $("toast"); t.textContent = msg; t.classList.add("on");
+      clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("on"), 2200);
+    }
+    /* El SWF (parcheado) llama a esta función al empezar cada nivel */
+    window.hpSave = function (level, lives, score) {
+      level = parseInt(level, 10); lives = parseInt(lives, 10); score = parseInt(score, 10) || 0;
+      if (!(level >= 1 && level <= MAX_LEVEL)) return;
+      if (!(lives >= 1)) lives = 1;
+      try { localStorage.setItem(KEY, JSON.stringify({ level, lives, score, t: Date.now() })); } catch (_) {}
+      toast("💾 Guardado · Nivel " + level);
+    };
+
+    function showOverlay() {
+      const s = readSave(), c = $("bContinue");
+      c.style.display = s ? "block" : "none";
+      if (s) c.textContent = "Continuar · Nivel " + s.level + " · ❤ " + s.lives + " · " + s.score + " pts";
+      $("bResume").style.display = player ? "block" : "none";
+      $("bClear").style.display = s ? "block" : "none";
+      if (player) { try { player.pause(); } catch (_) {} }
+      $("overlay").classList.add("on");
+    }
+    function hideOverlay() { $("overlay").classList.remove("on"); }
+
+    function startGame(s) {
+      hideOverlay();
+      if (player) { player.remove(); player = null; }
       try {
         const ruffle = window.RufflePlayer.newest();
-        const player = ruffle.createPlayer();
-        document.getElementById("player-wrap").appendChild(player);
-        player.addEventListener("loadeddata", () => {
-          document.getElementById("loading").style.display = "none";
-        });
-        player.load({ url: "flash_happy-pill.swf" })
-          .then(() => { document.getElementById("loading").style.display = "none"; })
-          .catch(e => {
-            document.getElementById("loading").style.display = "none";
-            const el = document.getElementById("error");
-            el.style.display = "block";
-            el.textContent = "No se pudo cargar el SWF: " + e;
-          });
-        // Los navegadores móviles exigen un toque para activar el audio
-        const resume = () => { try { player.resume && player.resume(); } catch (_) {} };
-        document.addEventListener("touchstart", resume, { once: true });
-        document.addEventListener("click", resume, { once: true });
+        player = ruffle.createPlayer();
+        $("wrap").appendChild(player);
+        const p = s ? { startLevel: String(s.level), startLives: String(s.lives), startScore: String(s.score) } : {};
+        const qs = s ? "?" + new URLSearchParams(p).toString() : "";
+        player.load({ url: SWF + qs, parameters: p, allowScriptAccess: true })
+          .catch(e => { $("error").style.display = "block"; $("error").textContent = "No se pudo cargar el juego: " + e; });
       } catch (e) {
-        document.getElementById("loading").textContent = "Error: " + e;
+        $("error").style.display = "block"; $("error").textContent = "Error: " + e;
       }
-    });
+    }
+
+    for (let i = 1; i <= MAX_LEVEL; i++) {
+      const b = document.createElement("button"); b.textContent = i;
+      b.onclick = () => startGame({ level: i, lives: 3, score: 0 });
+      $("levels").appendChild(b);
+    }
+    $("bContinue").onclick = () => startGame(readSave());
+    $("bNew").onclick = () => startGame(null);
+    $("bResume").onclick = () => { hideOverlay(); try { player.play(); } catch (_) {} };
+    $("bClear").onclick = () => { try { localStorage.removeItem(KEY); } catch (_) {} toast("Progreso borrado"); showOverlay(); };
+    $("menuBtn").onclick = showOverlay;
+
+    window.addEventListener("load", () => { readSave() ? showOverlay() : startGame(null); });
   </script>
 </body>
 </html>
